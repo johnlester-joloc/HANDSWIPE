@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import time
 from dataclasses import dataclass
 from typing import Protocol
@@ -24,6 +25,64 @@ class GestureState:
 class LandmarkPoint(Protocol):
     x: float
     y: float
+
+
+@dataclass
+class CursorSmoother:
+    """Reduce camera noise while retaining responsiveness for deliberate movement."""
+
+    smoothing: float
+    cursor_x: float
+    cursor_y: float
+    jitter_radius: float = 2.5
+    sample_size: int = 3
+
+    def __post_init__(self) -> None:
+        self._x_samples: deque[float] = deque(maxlen=self.sample_size)
+        self._y_samples: deque[float] = deque(maxlen=self.sample_size)
+        self._previous_target_x: float | None = None
+        self._previous_target_y: float | None = None
+
+    @staticmethod
+    def _median(values: deque[float]) -> float:
+        ordered = sorted(values)
+        middle = len(ordered) // 2
+        if len(ordered) % 2:
+            return ordered[middle]
+        return (ordered[middle - 1] + ordered[middle]) / 2
+
+    def update(self, target_x: float, target_y: float) -> tuple[int, int]:
+        self._x_samples.append(target_x)
+        self._y_samples.append(target_y)
+
+        filtered_x = self._median(self._x_samples)
+        filtered_y = self._median(self._y_samples)
+
+        if self._previous_target_x is None or self._previous_target_y is None:
+            self._previous_target_x = filtered_x
+            self._previous_target_y = filtered_y
+
+        target_delta_x = filtered_x - self._previous_target_x
+        target_delta_y = filtered_y - self._previous_target_y
+        target_movement = (target_delta_x * target_delta_x + target_delta_y * target_delta_y) ** 0.5
+        self._previous_target_x = filtered_x
+        self._previous_target_y = filtered_y
+
+        cursor_delta_x = filtered_x - self.cursor_x
+        cursor_delta_y = filtered_y - self.cursor_y
+        cursor_movement = (cursor_delta_x * cursor_delta_x + cursor_delta_y * cursor_delta_y) ** 0.5
+        if cursor_movement < self.jitter_radius:
+            return int(self.cursor_x), int(self.cursor_y)
+
+        # Low-speed motion receives extra smoothing. Fast motion stays responsive.
+        response = self.smoothing
+        if target_movement < 2.5:
+            response *= 0.35
+        response = max(0.02, response)
+
+        self.cursor_x += cursor_delta_x * response
+        self.cursor_y += cursor_delta_y * response
+        return int(self.cursor_x), int(self.cursor_y)
 
 
 def parse_args() -> argparse.Namespace:
@@ -77,8 +136,11 @@ def main() -> None:
     )
     drawing = mp.solutions.drawing_utils
     state = GestureState()
-    cursor_x = screen_width / 2
-    cursor_y = screen_height / 2
+    cursor_smoother = CursorSmoother(
+        smoothing=args.smoothing,
+        cursor_x=screen_width / 2,
+        cursor_y=screen_height / 2,
+    )
     click_cooldown = 0.35
 
     try:
@@ -100,8 +162,7 @@ def main() -> None:
 
                 target_x = clamp(index_tip.x, 0.02, 0.98) * screen_width
                 target_y = clamp(index_tip.y, 0.02, 0.98) * screen_height
-                cursor_x += (target_x - cursor_x) * args.smoothing
-                cursor_y += (target_y - cursor_y) * args.smoothing
+                cursor_x, cursor_y = cursor_smoother.update(target_x, target_y)
 
                 left_pinched = distance(thumb_tip, index_tip) < 0.06
                 right_pinched = distance(thumb_tip, middle_tip) < 0.06
