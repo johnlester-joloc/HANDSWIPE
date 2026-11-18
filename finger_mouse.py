@@ -43,15 +43,22 @@ class CursorSmoother:
     cursor_y: float
     screen_width: float
     screen_height: float
-    jitter_radius: float = 2.5
-    sample_size: int = 3
+    jitter_radius: float = 1.5
+    sample_size: int = 1
     edge_snap_distance: float = 8.0
+    slow_speed: float = 90.0
+    fast_speed: float = 650.0
+    slow_hold_radius: float = 5.0
+    barely_moving_distance: float = 3.0
+    barely_moving_speed: float = 180.0
+    minimum_response: float = 0.05
 
     def __post_init__(self) -> None:
         self._x_samples: deque[float] = deque(maxlen=self.sample_size)
         self._y_samples: deque[float] = deque(maxlen=self.sample_size)
         self._previous_target_x: float | None = None
         self._previous_target_y: float | None = None
+        self._previous_target_time: float | None = None
 
     @staticmethod
     def _median(values: deque[float]) -> float:
@@ -61,12 +68,34 @@ class CursorSmoother:
             return ordered[middle]
         return (ordered[middle - 1] + ordered[middle]) / 2
 
-    def update(self, target_x: float, target_y: float) -> tuple[int, int]:
+    def update(
+        self,
+        target_x: float,
+        target_y: float,
+        hold: bool = False,
+    ) -> tuple[int, int]:
         self._x_samples.append(target_x)
         self._y_samples.append(target_y)
 
         filtered_x = self._median(self._x_samples)
         filtered_y = self._median(self._y_samples)
+
+        now = time.monotonic()
+        target_speed = 0.0
+        target_movement = 0.0
+        if self._previous_target_x is not None and self._previous_target_y is not None:
+            elapsed = max(now - (self._previous_target_time or now), 1e-3)
+            delta_x = filtered_x - self._previous_target_x
+            delta_y = filtered_y - self._previous_target_y
+            target_movement = (delta_x * delta_x + delta_y * delta_y) ** 0.5
+            target_speed = target_movement / elapsed
+
+        self._previous_target_x = filtered_x
+        self._previous_target_y = filtered_y
+        self._previous_target_time = now
+
+        if hold:
+            return int(self.cursor_x), int(self.cursor_y)
 
         snapped_x = self._snap_to_edge(filtered_x, self.screen_width - 1, self._x_samples)
         snapped_y = self._snap_to_edge(filtered_y, self.screen_height - 1, self._y_samples)
@@ -77,27 +106,34 @@ class CursorSmoother:
             filtered_y = snapped_y
             self.cursor_y = snapped_y
 
-        if self._previous_target_x is None or self._previous_target_y is None:
-            self._previous_target_x = filtered_x
-            self._previous_target_y = filtered_y
-
-        target_delta_x = filtered_x - self._previous_target_x
-        target_delta_y = filtered_y - self._previous_target_y
-        target_movement = (target_delta_x * target_delta_x + target_delta_y * target_delta_y) ** 0.5
-        self._previous_target_x = filtered_x
-        self._previous_target_y = filtered_y
-
         cursor_delta_x = filtered_x - self.cursor_x
         cursor_delta_y = filtered_y - self.cursor_y
         cursor_movement = (cursor_delta_x * cursor_delta_x + cursor_delta_y * cursor_delta_y) ** 0.5
-        if cursor_movement < self.jitter_radius:
+        barely_moving = (
+            target_movement < self.barely_moving_distance
+            and target_speed < self.barely_moving_speed
+            and cursor_movement < self.slow_hold_radius * 2.0
+        )
+        if (
+            cursor_movement < self.jitter_radius
+            or barely_moving
+            or (
+                cursor_movement < self.slow_hold_radius
+                and target_speed < self.slow_speed
+            )
+        ):
             return int(self.cursor_x), int(self.cursor_y)
 
-        # Low-speed motion receives extra smoothing. Fast motion stays responsive.
-        response = self.smoothing
-        if target_movement < 2.5:
-            response *= 0.35
-        response = max(0.02, response)
+        speed_ratio = clamp(
+            (target_speed - self.slow_speed) / (self.fast_speed - self.slow_speed),
+            0.0,
+            1.0,
+        )
+        response = (
+            self.minimum_response
+            + speed_ratio * (self.smoothing - self.minimum_response)
+        )
+        response = clamp(response, self.minimum_response, 1.0)
 
         self.cursor_x += cursor_delta_x * response
         self.cursor_y += cursor_delta_y * response
@@ -123,12 +159,13 @@ class CursorSmoother:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--camera", type=int, default=0, help="Camera device index.")
-    parser.add_argument("--width", type=int, default=1280, help="Requested camera width.")
-    parser.add_argument("--height", type=int, default=720, help="Requested camera height.")
+    parser.add_argument("--width", type=int, default=640, help="Requested camera width.")
+    parser.add_argument("--height", type=int, default=360, help="Requested camera height.")
+    parser.add_argument("--fps", type=int, default=60, help="Requested camera frame rate.")
     parser.add_argument(
         "--smoothing",
         type=float,
-        default=0.25,
+        default=0.55,
         help="Cursor smoothing factor from 0.05 (smooth) to 1.0 (responsive).",
     )
     parser.add_argument(
@@ -267,10 +304,14 @@ def main() -> None:
         raise ValueError("--scroll-sensitivity must be greater than 0.")
     if not 0.0 <= args.vertical_bias <= 1.0:
         raise ValueError("--vertical-bias must be between 0 and 1.")
+    if args.fps <= 0:
+        raise ValueError("--fps must be greater than 0.")
 
     camera = cv2.VideoCapture(args.camera)
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
     camera.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+    camera.set(cv2.CAP_PROP_FPS, args.fps)
+    camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     if not camera.isOpened():
         raise RuntimeError(f"Unable to open camera {args.camera}.")
 
@@ -278,11 +319,10 @@ def main() -> None:
     hand_mesh = mp.solutions.hands.Hands(
         static_image_mode=False,
         max_num_hands=1,
-        model_complexity=1,
-        min_detection_confidence=0.7,
-        min_tracking_confidence=0.7,
+        model_complexity=0,
+        min_detection_confidence=0.5,
+        min_tracking_confidence=0.5,
     )
-    drawing = mp.solutions.drawing_utils
     cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
     cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_TOPMOST, 1)
     state = GestureState()
@@ -294,6 +334,7 @@ def main() -> None:
         screen_height=screen_height,
     )
     click_cooldown = 0.35
+    last_cursor_position: tuple[int, int] | None = None
 
     try:
         while True:
@@ -343,9 +384,16 @@ def main() -> None:
                         screen_height,
                         downward_bias=args.vertical_bias,
                     )
-                    cursor_x, cursor_y = cursor_smoother.update(target_x, target_y)
+                    cursor_x, cursor_y = cursor_smoother.update(
+                        target_x,
+                        target_y,
+                        hold=left_pinched or right_pinched,
+                    )
                     if not args.no_mouse:
-                        pyautogui.moveTo(int(cursor_x), int(cursor_y), duration=0)
+                        cursor_position = (int(cursor_x), int(cursor_y))
+                        if cursor_position != last_cursor_position:
+                            pyautogui.moveTo(cursor_position[0], cursor_position[1], duration=0)
+                            last_cursor_position = cursor_position
                         if left_pinched and not state.left_pinched and now - state.last_click_time >= click_cooldown:
                             pyautogui.click(button="left")
                             state.last_click_time = now
@@ -360,11 +408,6 @@ def main() -> None:
                     gesture_text = (
                         "Right click" if right_pinched else "Left click" if left_pinched else "Moving"
                     )
-                drawing.draw_landmarks(
-                    frame,
-                    results.multi_hand_landmarks[0],
-                    mp.solutions.hands.HAND_CONNECTIONS,
-                )
             else:
                 state.left_pinched = False
                 state.right_pinched = False
