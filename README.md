@@ -13,8 +13,14 @@ An OpenCV and MediaPipe finger-tracking mouse controller.
 
 ## Setup
 
-Requires Python 3.9-3.12 and a webcam. The code uses MediaPipe's legacy
-`solutions` API, which is not included in MediaPipe 1.x.
+Requires Python 3.9-3.12 and a webcam. This project uses MediaPipe's legacy
+`solutions` API (`mp.solutions.hands`) and therefore requires the pinned
+`mediapipe==0.10.21` package listed in `requirements.txt`.
+
+Do not run `pip install mediapipe` or upgrade MediaPipe to 1.x after setup:
+the newer package does not provide the legacy `solutions` API used by this
+application. Use Python 3.9-3.12 because legacy MediaPipe wheels are not
+available for newer Python releases.
 
 ```powershell
 py -m venv .venv
