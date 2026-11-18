@@ -37,8 +37,11 @@ class CursorSmoother:
     smoothing: float
     cursor_x: float
     cursor_y: float
+    screen_width: float
+    screen_height: float
     jitter_radius: float = 2.5
     sample_size: int = 3
+    edge_snap_distance: float = 8.0
 
     def __post_init__(self) -> None:
         self._x_samples: deque[float] = deque(maxlen=self.sample_size)
@@ -60,6 +63,15 @@ class CursorSmoother:
 
         filtered_x = self._median(self._x_samples)
         filtered_y = self._median(self._y_samples)
+
+        snapped_x = self._snap_to_edge(filtered_x, self.screen_width - 1, self._x_samples)
+        snapped_y = self._snap_to_edge(filtered_y, self.screen_height - 1, self._y_samples)
+        if snapped_x is not None:
+            filtered_x = snapped_x
+            self.cursor_x = snapped_x
+        if snapped_y is not None:
+            filtered_y = snapped_y
+            self.cursor_y = snapped_y
 
         if self._previous_target_x is None or self._previous_target_y is None:
             self._previous_target_x = filtered_x
@@ -87,6 +99,22 @@ class CursorSmoother:
         self.cursor_y += cursor_delta_y * response
         return int(self.cursor_x), int(self.cursor_y)
 
+    def _snap_to_edge(
+        self,
+        value: float,
+        maximum: float,
+        samples: deque[float],
+    ) -> float | None:
+        if value <= self.edge_snap_distance:
+            samples.clear()
+            samples.append(0.0)
+            return 0.0
+        if value >= maximum - self.edge_snap_distance:
+            samples.clear()
+            samples.append(maximum)
+            return maximum
+        return None
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -110,11 +138,29 @@ def parse_args() -> argparse.Namespace:
         default=2.0,
         help="Scroll units per pixel when a closed palm is moved vertically.",
     )
+    parser.add_argument(
+        "--vertical-bias",
+        type=float,
+        default=0.10,
+        help="Expand downward cursor movement to compensate for an elevated webcam.",
+    )
     return parser.parse_args()
 
 
 def clamp(value: float, lower: float, upper: float) -> float:
     return max(lower, min(value, upper))
+
+
+def map_landmark_to_screen(
+    value: float,
+    screen_size: float,
+    edge_margin: float = 0.02,
+    downward_bias: float = 0.0,
+) -> float:
+    """Map a camera coordinate to the screen, optionally expanding its lower range."""
+    normalized = clamp((value - edge_margin) / (1.0 - 2.0 * edge_margin), 0.0, 1.0)
+    biased_normalized = clamp(normalized * (1.0 + downward_bias), 0.0, 1.0)
+    return biased_normalized * (screen_size - 1)
 
 
 def distance(first: LandmarkPoint, second: LandmarkPoint) -> float:
@@ -166,6 +212,8 @@ def main() -> None:
         raise ValueError("--smoothing must be between 0.05 and 1.0.")
     if args.scroll_sensitivity <= 0:
         raise ValueError("--scroll-sensitivity must be greater than 0.")
+    if not 0.0 <= args.vertical_bias <= 1.0:
+        raise ValueError("--vertical-bias must be between 0 and 1.")
 
     camera = cv2.VideoCapture(args.camera)
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
@@ -187,6 +235,8 @@ def main() -> None:
         smoothing=args.smoothing,
         cursor_x=screen_width / 2,
         cursor_y=screen_height / 2,
+        screen_width=screen_width,
+        screen_height=screen_height,
     )
     click_cooldown = 0.35
 
@@ -232,8 +282,12 @@ def main() -> None:
                     state.scroll_baseline_y = None
                     state.scroll_remainder = 0.0
 
-                    target_x = clamp(index_tip.x, 0.02, 0.98) * screen_width
-                    target_y = clamp(index_tip.y, 0.02, 0.98) * screen_height
+                    target_x = map_landmark_to_screen(index_tip.x, screen_width)
+                    target_y = map_landmark_to_screen(
+                        index_tip.y,
+                        screen_height,
+                        downward_bias=args.vertical_bias,
+                    )
                     cursor_x, cursor_y = cursor_smoother.update(target_x, target_y)
                     if not args.no_mouse:
                         pyautogui.moveTo(int(cursor_x), int(cursor_y), duration=0)
