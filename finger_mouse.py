@@ -183,24 +183,37 @@ def draw_tracking_overlay(frame) -> None:
     cv2.rectangle(overlay, (right, margin_y), (width - 1, bottom), deadzone_color, -1)
     cv2.addWeighted(overlay, 0.25, frame, 0.75, 0, frame)
     cv2.rectangle(frame, (margin_x, margin_y), (right, bottom), (0, 220, 0), 2)
-    cv2.putText(
+    draw_overlay_label(
         frame,
         "Tracking area",
-        (margin_x + 8, margin_y + 24),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.6,
+        (right - 8, margin_y + 24),
         (0, 220, 0),
-        2,
     )
-    cv2.putText(
+    draw_overlay_label(
         frame,
         "Deadzone",
-        (10, max(20, height - 12)),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.55,
-        deadzone_color,
-        2,
+        (width - 10, height - 12),
+        (120, 160, 255),
     )
+
+
+def draw_overlay_label(frame, text: str, anchor: tuple[int, int], color: tuple[int, int, int]) -> None:
+    """Draw overlay text with a solid background for contrast."""
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.55
+    thickness = 2
+    (text_width, text_height), baseline = cv2.getTextSize(text, font, font_scale, thickness)
+    x = anchor[0] - text_width
+    y = anchor[1]
+    padding = 5
+    cv2.rectangle(
+        frame,
+        (x - padding, y - text_height - padding),
+        (anchor[0] + padding, y + baseline + padding),
+        (0, 0, 0),
+        -1,
+    )
+    cv2.putText(frame, text, (x, y), font, font_scale, color, thickness)
 
 
 def distance(first: LandmarkPoint, second: LandmarkPoint) -> float:

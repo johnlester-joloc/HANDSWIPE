@@ -7,7 +7,9 @@ An OpenCV and MediaPipe finger-tracking mouse controller.
 - Move the system cursor with the index fingertip.
 - Pinch thumb and index finger for a left click.
 - Pinch thumb and middle finger for a right click.
-- Smooth cursor movement and click cooldown to reduce accidental input.
+- Close the palm and move it vertically to scroll.
+- Smooth cursor movement with jitter filtering, edge correction, and click cooldown to reduce accidental input.
+- Keep an always-on-top camera preview with a highlighted tracking area and deadzone.
 
 ## Setup
 
@@ -35,7 +37,10 @@ Useful options:
 
 ```powershell
 python finger_mouse.py --camera 1 --smoothing 0.35
+python finger_mouse.py --scroll-sensitivity 3.0
+python finger_mouse.py --vertical-bias 0.15
 python finger_mouse.py --no-mouse
 ```
 
 `--no-mouse` is useful for checking camera tracking without moving or clicking the system cursor.
+`--vertical-bias` expands downward movement for webcams positioned above the screen. The camera preview stays on top of other windows and shades the tracking deadzone.
