@@ -13,6 +13,10 @@ import mediapipe as mp
 import pyautogui
 
 
+WINDOW_NAME = "I-SWIPE Finger Mouse"
+TRACKING_EDGE_MARGIN = 0.02
+
+
 @dataclass
 class GestureState:
     """Track gesture transitions so gestures create one action per state change."""
@@ -154,13 +158,49 @@ def clamp(value: float, lower: float, upper: float) -> float:
 def map_landmark_to_screen(
     value: float,
     screen_size: float,
-    edge_margin: float = 0.02,
+    edge_margin: float = TRACKING_EDGE_MARGIN,
     downward_bias: float = 0.0,
 ) -> float:
     """Map a camera coordinate to the screen, optionally expanding its lower range."""
     normalized = clamp((value - edge_margin) / (1.0 - 2.0 * edge_margin), 0.0, 1.0)
     biased_normalized = clamp(normalized * (1.0 + downward_bias), 0.0, 1.0)
     return biased_normalized * (screen_size - 1)
+
+
+def draw_tracking_overlay(frame) -> None:
+    """Shade the camera deadzone and outline the active tracking area."""
+    height, width = frame.shape[:2]
+    margin_x = int(width * TRACKING_EDGE_MARGIN)
+    margin_y = int(height * TRACKING_EDGE_MARGIN)
+    right = width - margin_x - 1
+    bottom = height - margin_y - 1
+
+    overlay = frame.copy()
+    deadzone_color = (40, 40, 180)
+    cv2.rectangle(overlay, (0, 0), (width - 1, margin_y), deadzone_color, -1)
+    cv2.rectangle(overlay, (0, bottom), (width - 1, height - 1), deadzone_color, -1)
+    cv2.rectangle(overlay, (0, margin_y), (margin_x, bottom), deadzone_color, -1)
+    cv2.rectangle(overlay, (right, margin_y), (width - 1, bottom), deadzone_color, -1)
+    cv2.addWeighted(overlay, 0.25, frame, 0.75, 0, frame)
+    cv2.rectangle(frame, (margin_x, margin_y), (right, bottom), (0, 220, 0), 2)
+    cv2.putText(
+        frame,
+        "Tracking area",
+        (margin_x + 8, margin_y + 24),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (0, 220, 0),
+        2,
+    )
+    cv2.putText(
+        frame,
+        "Deadzone",
+        (10, max(20, height - 12)),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        deadzone_color,
+        2,
+    )
 
 
 def distance(first: LandmarkPoint, second: LandmarkPoint) -> float:
@@ -230,6 +270,8 @@ def main() -> None:
         min_tracking_confidence=0.7,
     )
     drawing = mp.solutions.drawing_utils
+    cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_TOPMOST, 1)
     state = GestureState()
     cursor_smoother = CursorSmoother(
         smoothing=args.smoothing,
@@ -317,6 +359,7 @@ def main() -> None:
                 state.scroll_baseline_y = None
                 state.scroll_remainder = 0.0
 
+            draw_tracking_overlay(frame)
             cv2.putText(
                 frame,
                 gesture_text,
@@ -335,7 +378,7 @@ def main() -> None:
                 (255, 255, 255),
                 1,
             )
-            cv2.imshow("I-SWIPE Finger Mouse", frame)
+            cv2.imshow(WINDOW_NAME, frame)
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break
     finally:
