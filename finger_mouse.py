@@ -15,10 +15,13 @@ import pyautogui
 
 @dataclass
 class GestureState:
-    """Track gesture transitions so one pinch creates one click."""
+    """Track gesture transitions so gestures create one action per state change."""
 
     left_pinched: bool = False
     right_pinched: bool = False
+    palm_closed: bool = False
+    scroll_baseline_y: float | None = None
+    scroll_remainder: float = 0.0
     last_click_time: float = 0.0
 
 
@@ -101,6 +104,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Display tracking without moving or clicking the system mouse.",
     )
+    parser.add_argument(
+        "--scroll-sensitivity",
+        type=float,
+        default=2.0,
+        help="Scroll units per pixel when a closed palm is moved vertically.",
+    )
     return parser.parse_args()
 
 
@@ -115,10 +124,48 @@ def distance(first: LandmarkPoint, second: LandmarkPoint) -> float:
     return (dx * dx + dy * dy) ** 0.5
 
 
+def is_closed_palm(landmarks: list[LandmarkPoint]) -> bool:
+    """Return true when at least three fingers are curled toward the palm."""
+
+    finger_joints = (
+        (
+            mp.solutions.hands.HandLandmark.INDEX_FINGER_MCP,
+            mp.solutions.hands.HandLandmark.INDEX_FINGER_PIP,
+            mp.solutions.hands.HandLandmark.INDEX_FINGER_TIP,
+        ),
+        (
+            mp.solutions.hands.HandLandmark.MIDDLE_FINGER_MCP,
+            mp.solutions.hands.HandLandmark.MIDDLE_FINGER_PIP,
+            mp.solutions.hands.HandLandmark.MIDDLE_FINGER_TIP,
+        ),
+        (
+            mp.solutions.hands.HandLandmark.RING_FINGER_MCP,
+            mp.solutions.hands.HandLandmark.RING_FINGER_PIP,
+            mp.solutions.hands.HandLandmark.RING_FINGER_TIP,
+        ),
+        (
+            mp.solutions.hands.HandLandmark.PINKY_MCP,
+            mp.solutions.hands.HandLandmark.PINKY_PIP,
+            mp.solutions.hands.HandLandmark.PINKY_TIP,
+        ),
+    )
+
+    curled_fingers = 0
+    for mcp_index, pip_index, tip_index in finger_joints:
+        mcp = landmarks[mcp_index]
+        pip = landmarks[pip_index]
+        tip = landmarks[tip_index]
+        if distance(tip, mcp) < distance(pip, mcp) * 1.15:
+            curled_fingers += 1
+    return curled_fingers >= 3
+
+
 def main() -> None:
     args = parse_args()
     if not 0.05 <= args.smoothing <= 1.0:
         raise ValueError("--smoothing must be between 0.05 and 1.0.")
+    if args.scroll_sensitivity <= 0:
+        raise ValueError("--scroll-sensitivity must be greater than 0.")
 
     camera = cv2.VideoCapture(args.camera)
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
@@ -159,28 +206,51 @@ def main() -> None:
                 thumb_tip = landmarks[mp.solutions.hands.HandLandmark.THUMB_TIP]
                 index_tip = landmarks[mp.solutions.hands.HandLandmark.INDEX_FINGER_TIP]
                 middle_tip = landmarks[mp.solutions.hands.HandLandmark.MIDDLE_FINGER_TIP]
-
-                target_x = clamp(index_tip.x, 0.02, 0.98) * screen_width
-                target_y = clamp(index_tip.y, 0.02, 0.98) * screen_height
-                cursor_x, cursor_y = cursor_smoother.update(target_x, target_y)
-
                 left_pinched = distance(thumb_tip, index_tip) < 0.06
                 right_pinched = distance(thumb_tip, middle_tip) < 0.06
+                palm_closed = is_closed_palm(landmarks)
+                palm_y = (
+                    landmarks[mp.solutions.hands.HandLandmark.WRIST].y
+                    + landmarks[mp.solutions.hands.HandLandmark.MIDDLE_FINGER_MCP].y
+                ) / 2
+
                 now = time.monotonic()
-                if not args.no_mouse:
-                    pyautogui.moveTo(int(cursor_x), int(cursor_y), duration=0)
-                    if left_pinched and not state.left_pinched and now - state.last_click_time >= click_cooldown:
-                        pyautogui.click(button="left")
-                        state.last_click_time = now
-                    elif right_pinched and not state.right_pinched and now - state.last_click_time >= click_cooldown:
-                        pyautogui.click(button="right")
-                        state.last_click_time = now
+                if palm_closed:
+                    if not state.palm_closed:
+                        state.scroll_baseline_y = palm_y
+                        state.scroll_remainder = 0.0
+
+                    vertical_movement = (state.scroll_baseline_y - palm_y) * screen_height
+                    scroll_remainder = state.scroll_remainder + vertical_movement * args.scroll_sensitivity
+                    scroll_amount = int(scroll_remainder)
+                    state.scroll_remainder = scroll_remainder - scroll_amount
+                    state.scroll_baseline_y = palm_y
+                    if not args.no_mouse and scroll_amount:
+                        pyautogui.scroll(scroll_amount)
+                    gesture_text = "Scrolling"
+                else:
+                    state.scroll_baseline_y = None
+                    state.scroll_remainder = 0.0
+
+                    target_x = clamp(index_tip.x, 0.02, 0.98) * screen_width
+                    target_y = clamp(index_tip.y, 0.02, 0.98) * screen_height
+                    cursor_x, cursor_y = cursor_smoother.update(target_x, target_y)
+                    if not args.no_mouse:
+                        pyautogui.moveTo(int(cursor_x), int(cursor_y), duration=0)
+                        if left_pinched and not state.left_pinched and now - state.last_click_time >= click_cooldown:
+                            pyautogui.click(button="left")
+                            state.last_click_time = now
+                        elif right_pinched and not state.right_pinched and now - state.last_click_time >= click_cooldown:
+                            pyautogui.click(button="right")
+                            state.last_click_time = now
 
                 state.left_pinched = left_pinched
                 state.right_pinched = right_pinched
-                gesture_text = (
-                    "Right click" if right_pinched else "Left click" if left_pinched else "Moving"
-                )
+                state.palm_closed = palm_closed
+                if not palm_closed:
+                    gesture_text = (
+                        "Right click" if right_pinched else "Left click" if left_pinched else "Moving"
+                    )
                 drawing.draw_landmarks(
                     frame,
                     results.multi_hand_landmarks[0],
@@ -189,6 +259,9 @@ def main() -> None:
             else:
                 state.left_pinched = False
                 state.right_pinched = False
+                state.palm_closed = False
+                state.scroll_baseline_y = None
+                state.scroll_remainder = 0.0
 
             cv2.putText(
                 frame,
@@ -201,7 +274,7 @@ def main() -> None:
             )
             cv2.putText(
                 frame,
-                "Q: quit | Index: move | Thumb+index: left | Thumb+middle: right",
+                "Q: quit | Index: move | Pinch: click | Closed palm: scroll",
                 (20, frame.shape[0] - 20),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.55,
