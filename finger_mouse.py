@@ -336,11 +336,17 @@ class MarkupOverlay:
     def _get_target_window(self) -> int:
         foreground_hwnd = int(self._user32.GetForegroundWindow() or 0)
         camera_hwnd = int(self._user32.FindWindowW(None, WINDOW_NAME) or 0)
-        if foreground_hwnd not in (camera_hwnd, self._overlay_hwnd):
+        if (
+            foreground_hwnd not in (camera_hwnd, self._overlay_hwnd)
+            and not self._is_tool_window(foreground_hwnd)
+        ):
             return foreground_hwnd
 
         previous_target = self._target_hwnd or self._initial_target_hwnd
-        if previous_target not in (0, camera_hwnd, self._overlay_hwnd):
+        if (
+            previous_target not in (0, camera_hwnd, self._overlay_hwnd)
+            and not self._is_tool_window(previous_target)
+        ):
             return previous_target
 
         windows_behind_camera: list[int] = []
@@ -351,6 +357,7 @@ class MarkupOverlay:
                 candidate in (camera_hwnd, self._overlay_hwnd)
                 or not self._user32.IsWindowVisible(candidate)
                 or self._user32.GetWindowTextLengthW(candidate) == 0
+                or self._is_tool_window(candidate)
             ):
                 return True
 
@@ -368,6 +375,9 @@ class MarkupOverlay:
         if windows_behind_camera:
             return windows_behind_camera[0]
         return self._initial_target_hwnd
+
+    def _is_tool_window(self, hwnd: int) -> bool:
+        return bool(self._user32.GetWindowLongW(hwnd, -20) & 0x00000080)
 
     def draw(self, screen_x: int, screen_y: int, pen_down: bool) -> None:
         if not pen_down or self._target_hwnd is None or self._bounds is None:

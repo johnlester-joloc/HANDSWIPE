@@ -278,7 +278,8 @@ window.
 The overlay:
 
 1. Finds the foreground application window.
-2. Ignores the camera preview and overlay themselves.
+2. Ignores the camera preview, the overlay itself, and floating tool windows
+   such as recorder controls, keeping the previous application as the target.
 3. Repositions and resizes itself to the target window's bounds.
 4. Converts desktop cursor coordinates to overlay-relative coordinates.
 5. Draws rounded dots or interpolated lines in pink.
